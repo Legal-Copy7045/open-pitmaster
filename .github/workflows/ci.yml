@@ -62,19 +62,19 @@ jobs:
   privacy:
     needs: changes
     if: github.event_name != 'push'
-    uses: Legal-Copy7045/project-standards/.github/workflows/privacy.yml@1f5964bc45844dc0cefda0374af8f8128daa1b40 # v1.1.0
+    uses: Legal-Copy7045/project-standards/.github/workflows/privacy.yml@d2fcec8728f2702eb52df5a553baf2976ed6e5cf # v1.4.0
 
   privacy-denylist:
     needs: changes
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref_name == 'main')
-    uses: Legal-Copy7045/project-standards/.github/workflows/privacy.yml@1f5964bc45844dc0cefda0374af8f8128daa1b40 # v1.1.0
+    uses: Legal-Copy7045/project-standards/.github/workflows/privacy.yml@d2fcec8728f2702eb52df5a553baf2976ed6e5cf # v1.4.0
     with: {denylist: true}
     secrets: inherit
 
   secrets:
     needs: changes
     if: github.event_name != 'push'
-    uses: Legal-Copy7045/project-standards/.github/workflows/gitleaks.yml@1f5964bc45844dc0cefda0374af8f8128daa1b40 # v1.1.0
+    uses: Legal-Copy7045/project-standards/.github/workflows/gitleaks.yml@d2fcec8728f2702eb52df5a553baf2976ed6e5cf # v1.4.0
     with: {full-history: "${{ needs.changes.outputs.full == 'true' }}"}
 
   # The public page rendered from a made-up aggregates.json, desktop and phone (regression/page/).
@@ -98,7 +98,7 @@ jobs:
     if: needs.changes.outputs.release == 'true'
     permissions:
       contents: write
-    uses: Legal-Copy7045/project-standards/.github/workflows/release.yml@1f5964bc45844dc0cefda0374af8f8128daa1b40 # v1.1.0
+    uses: Legal-Copy7045/project-standards/.github/workflows/release.yml@d2fcec8728f2702eb52df5a553baf2976ed6e5cf # v1.4.0
     with:
       title: "Open Pitmaster"
 

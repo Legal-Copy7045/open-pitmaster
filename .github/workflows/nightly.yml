@@ -17,7 +17,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # The deploy key (secret NIGHTLY_DEPLOY_KEY, set by the owner's settings script) can push past the "main" ruleset,
+      # which Actions' own token can't. Without the secret, ssh-key is empty and checkout uses the token as before.
+      # persist-credentials (the default) keeps that key or token for the git push below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ssh-key: "${{ secrets.NIGHTLY_DEPLOY_KEY }}"
+          persist-credentials: true
       - name: Add released cooks, rebuild the averages
         run: python3 build/build.py data --worker https://api.open-pitmaster.workers.dev
       - name: Publish
