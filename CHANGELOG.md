@@ -3,6 +3,15 @@
 Newest first ([Keep a Changelog](https://keepachangelog.com/)); `VERSION` holds the current version and a merged
 version bump is the release (tag `v<VERSION>` and a GitHub Release).
 
+## [1.0.2] - 2026-11-29
+
+### Changed
+- The nightly data build checks out and pushes with the repository's deploy key (secret `NIGHTLY_DEPLOY_KEY`) when it
+  exists, so it can still publish `data/` once the "main" ruleset requires pull requests and `ci-result`; without the
+  secret it uses the Actions token as before.
+- Project standard 1.4.0: shared workflows pinned at v1.4.0 (gitleaks image pinned by digest, its allowlist read from
+  `main`), regression kit 1.4.0 with `full-check-due`, and `material_paths` in `regression/profile.yaml`.
+
 ## [1.0.1] - 2026-11-29
 
 ### Security

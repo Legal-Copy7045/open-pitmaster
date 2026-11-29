@@ -37,6 +37,10 @@ stages:
     commands:
       - {key: crawl, run: "node regression/walkthrough.mjs"}   # writes out/walkthrough.json + walkthrough-checks.json
 
+# Changes here make a full check due before the release (STANDARD.md 3.7): what receives, keeps, removes or publishes
+# shared cooks (PRIVACY.md), the Worker's settings (logs off) and the workflows. Never layout, docs or tests.
+material_paths: ['^worker/src/index\.js$', '^worker/wrangler\.toml$', '^build/build\.py$', '^format/', '^\.github/workflows/', '^\.github/scripts/privacy_guard\.py$']
+
 walkthrough:
   ui_paths: ['^worker/src/site\.js$', '^regression/page/', '^regression/walkthrough\.mjs$']
 
