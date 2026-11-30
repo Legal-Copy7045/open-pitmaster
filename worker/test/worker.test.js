@@ -263,3 +263,20 @@ test("the snapshot: one per UTC day, a deleted cook leaves it at once, and no li
   env2.COOKS.put = async (k, v, o) => { if (k.startsWith("s:")) throw new Error("quota"); return put(k, v, o); };
   assert.equal((await worker.fetch(req("GET", "/v1/released"), env2)).status, 503);
 });
+
+test("deletions at the same moment all leave the snapshot (none overwrites another)", async () => {
+  const env = envOK();
+  const recs = [1, 2, 3, 4].map(i => rec32(300 + i));
+  for (const r of recs)
+    assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: r, key_hash: sha("k" + r.id) }), env)).status, 201);
+  assert.equal((await (await worker.fetch(req("GET", "/v1/released"), env)).json()).records.length, 4);
+  const rs = await Promise.all(recs.slice(0, 3).map(r =>
+    worker.fetch(req("DELETE", "/v1/cooks/" + r.id, undefined, { "x-delete-key": "k" + r.id }), env)));
+  assert.deepEqual(rs.map(r => r.status), [200, 200, 200]);
+  const rel = await (await worker.fetch(req("GET", "/v1/released"), env)).json();
+  assert.deepEqual(rel.records.map(r => r.id), [recs[3].id]);
+  assert.deepEqual(rel.deleted.sort(), recs.slice(0, 3).map(r => r.id).sort());
+  // The day's deletion list can't be reached: nothing is served rather than a stale snapshot.
+  const down = envOK({ CAP: { idFromName: () => ({}), get: () => ({ fetch: async () => { throw new Error("down"); } }) } });
+  assert.equal((await worker.fetch(req("GET", "/v1/released"), down)).status, 503);
+});

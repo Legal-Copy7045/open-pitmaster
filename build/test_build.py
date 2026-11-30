@@ -83,10 +83,19 @@ def test_held_back_cooks_stay_out(tmp_path):
         assert cb.main(["x", str(data), "--released", str(src)]) == 0
     assert len((data / "cooks.jsonl").read_text().splitlines()) == cb.MAX_NEW_PER_GROUP
     assert len(json.loads((data / "held_back.json").read_text())) == 20 - cb.MAX_NEW_PER_GROUP
-    # Once the Worker stops offering them, their ids are forgotten.
+    # A night whose snapshot leaves them out doesn't free them: they stay out when offered again.
+    burst = src.read_text()
     src.write_text(json.dumps({"records": [], "deleted": []}))
     cb.main(["x", str(data), "--released", str(src)])
-    assert json.loads((data / "held_back.json").read_text()) == []
+    src.write_text(burst)
+    cb.main(["x", str(data), "--released", str(src)])
+    assert len((data / "cooks.jsonl").read_text().splitlines()) == cb.MAX_NEW_PER_GROUP
+    # Ids are forgotten only after HELD_DAYS, when the Worker no longer has the cooks.
+    held = json.loads((data / "held_back.json").read_text())
+    (data / "held_back.json").write_text(json.dumps({i: "2000-01-01" for i in held}))
+    src.write_text(json.dumps({"records": [], "deleted": []}))
+    cb.main(["x", str(data), "--released", str(src)])
+    assert json.loads((data / "held_back.json").read_text()) == {}
 
 
 def test_each_cook_counts_once_per_group():

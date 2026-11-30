@@ -15,8 +15,8 @@ import { SITE } from "./site.js";
 // arrived (the expiry is rounded to the day, so it doesn't record when the cook came in; the nightly build copies it
 // into data/ long before); k:<id> = hash of the deletion key (no expiry: the owner can remove the cook from the
 // dataset for as long as it's published); d:<id> = deleted marker (no expiry, so a deleted id can never come back);
-// s:released:<YYYY-MM-DD> = that UTC day's snapshot. The daily store counts live in the DailyCap Durable Object
-// (binding CAP); rate limits: RL_UPLOAD for POST, RL for DELETE and the snapshot.
+// s:released:<YYYY-MM-DD> = that UTC day's snapshot. The daily store counts and the day's deletions live in the
+// DailyCap Durable Object (binding CAP); rate limits: RL_UPLOAD for POST, RL for DELETE and the snapshot.
 
 export const CUTS = ["Pork shoulder", "Brisket", "Ribs", "Beef roast", "Poultry", "Sausage", "Fish", "Auto"];
 export const SEASONS = ["winter", "spring", "summer", "autumn"];
@@ -96,6 +96,7 @@ export class DailyCap {
   // can't interleave with another upload.
   async fetch(request) {
     const u = new URL(request.url);
+    if (u.pathname === "/deleted") return this.deleted(request, u);
     const day = u.searchParams.get("day") || "", cap = parseInt(u.searchParams.get("cap"), 10) || 0;
     const block = u.searchParams.get("block") || "x", blockcap = parseInt(u.searchParams.get("blockcap"), 10) || 0;
     if (this.blocks.day !== day) this.blocks = { day, n: new Map() };
@@ -107,6 +108,37 @@ export class DailyCap {
     await this.storage.put("count", { day, n: n + 1 });
     this.blocks.n.set(block, b + 1);
     return Response.json({ ok: true });
+  }
+  // Cooks deleted today and yesterday (ids only; the deleted list is public anyway). POST ?day&id adds one, GET ?day
+  // lists them. Kept here rather than by rewriting the KV snapshot, because a Durable Object handles one request at
+  // a time: two deletions at once can't overwrite each other. /v1/released leaves these out of the day's snapshot.
+  async deleted(request, u) {
+    const day = u.searchParams.get("day") || "";
+    const prev = new Date(Date.parse(day + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
+    const cur = (await this.storage.get("deleted")) || {};
+    const keep = { [day]: cur[day] || [], [prev]: cur[prev] || [] };
+    if (request.method === "POST") {
+      const id = u.searchParams.get("id") || "";
+      if (!/^[0-9a-f]{32}$/.test(id)) return Response.json({ ok: false }, { status: 400 });
+      if (!keep[day].includes(id)) keep[day].push(id);
+      await this.storage.put("deleted", keep);
+      return Response.json({ ok: true });
+    }
+    return Response.json({ ids: [...new Set([...keep[prev], ...keep[day]])] });
+  }
+}
+
+// The day's deletions from the DailyCap object: POST adds id, GET returns the ids. null when it can't be reached.
+async function dayDeletions(env, now, id) {
+  if (!env.CAP) return null;
+  try {
+    const stub = env.CAP.get(env.CAP.idFromName("global"));
+    const q = new URLSearchParams({ day: today(now), ...(id ? { id } : {}) });
+    const r = await stub.fetch(`https://cap.invalid/deleted?${q}`, { method: id ? "POST" : "GET" });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
   }
 }
 
@@ -272,26 +304,21 @@ export default {
         const id = del[1], key = request.headers.get("x-delete-key") || "";
         const stored = await env.COOKS.get("k:" + id);
         if (stored === null) {
-          // Already deleted (the deleted list is public anyway): done. Otherwise it was never stored.
-          if (await env.COOKS.get("d:" + id) !== null) return json({ ok: true, deleted: id, already: true });
+          // Already deleted (the deleted list is public anyway): make sure today's snapshot leaves it out (a retry
+          // after a failure below), then done. Otherwise it was never stored.
+          if (await env.COOKS.get("d:" + id) !== null) {
+            if (!(await dayDeletions(env, now, id))) return json({ error: "try again" }, 503);
+            return json({ ok: true, deleted: id, already: true });
+          }
           return json({ error: "not found" }, 404);
         }
         if (stored !== await sha256hex(key)) return json({ error: "wrong key" }, 403);
         await env.COOKS.delete("c:" + id);
         await env.COOKS.delete("k:" + id);
         await env.COOKS.put("d:" + id, "");  // no expiry: the id can never be uploaded again
-        // Take the cook out of today's snapshot too, so it isn't served (or built into data/) after its deletion.
-        const sk = "s:released:" + today(now), snap = await env.COOKS.get(sk);
-        if (snap !== null) {
-          try {
-            const s = JSON.parse(snap);
-            s.records = s.records.filter(r => r.id !== id);
-            if (!s.deleted.includes(id)) s.deleted.push(id);
-            await env.COOKS.put(sk, JSON.stringify(s), { expiration: dayEnd(now) + DAY });
-          } catch {
-            await env.COOKS.delete(sk);  // listed afresh at the next request rather than served stale
-          }
-        }
+        // Leave the cook out of today's snapshot too, so it isn't served (or built into data/) after its deletion. If
+        // that can't be recorded, say so: the client retries, and the retry takes the "already deleted" path above.
+        if (!(await dayDeletions(env, now, id))) return json({ error: "deleted; try again to finish" }, 503);
         return json({ ok: true, deleted: id });
       }
 
@@ -300,15 +327,25 @@ export default {
       // can't be saved, nothing is served (a live list must never go out).
       if (url.pathname === "/v1/released" && request.method === "GET") {
         const sk = "s:released:" + today(now);
+        // Today's and yesterday's deletions, left out of whatever is served (fails closed: nothing is served without them).
+        const del = await dayDeletions(env, now);
+        if (!del) return json({ error: "try later" }, 503);
+        const gone = new Set(del.ids);
+        const serve = s => {
+          const o = JSON.parse(s);
+          o.records = o.records.filter(r => !gone.has(r.id));
+          o.deleted = [...new Set([...o.deleted, ...gone])];
+          return new Response(JSON.stringify(o), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+        };
         const snap = await env.COOKS.get(sk);
-        if (snap !== null) return new Response(snap, { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" } });
+        if (snap !== null) return serve(snap);
         if (await limited(env.RL, "rel:" + clientKey(request.headers.get("cf-connecting-ip")))) return json({ error: "too many requests, try later" }, 429);
         const cooks = await listAll(env.COOKS, "c:");
         const records = shuffle(cooks.filter(k => k.metadata && k.metadata.r).map(k => k.metadata.r));
         const deleted = (await listAll(env.COOKS, "d:")).map(k => k.name.slice(2));
         const body = JSON.stringify({ records, deleted });
         try { await env.COOKS.put(sk, body, { expiration: dayEnd(now) + DAY }); } catch { return json({ error: "try later" }, 503); }
-        return new Response(body, { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" } });
+        return serve(body);
       }
 
       return json({ error: "not found" }, 404);

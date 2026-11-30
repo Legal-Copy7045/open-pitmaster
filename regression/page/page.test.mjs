@@ -22,7 +22,9 @@ for (const vp of Object.keys(VIEWPORTS)) {
     assert.match(text, /middle half 9\.8–12\.9 h/, "the band is given in hours");
     assert.match(text, /All cooks/, "the widest row is named, not 'any weight, any pit, any weather'");
     assert.doesNotMatch(text, /any weight/);
-    assert.match(text, /4\.0★/, "ratings always have one decimal");
+    assert.match(text, /4\.0\/5 ★/, "ratings always have one decimal and their scale");
+    assert.match(text, /8-10 lb · pit 225-249 °F · outside 40-59 °F/, "narrower rows say what each range is");
+    assert.match(text, /stall n\/a/);
     assert.equal(await page.locator("#groups .axis").count(), CUTS.length, "an hours scale under each cut");
     assert.equal(await page.locator("#key").isVisible(), true, "how to read the bars, above them");
     assert.deepEqual(page.errors, []);
@@ -72,6 +74,12 @@ test("a link to one cut opens with that cut chosen", async () => {
   const page = await open(browser, "desktop", undefined, "#cut=Ribs");
   assert.deepEqual(await page.locator("#groups h2").allTextContents(), ["Ribs"]);
   assert.equal(await page.locator("#cut").inputValue(), "Ribs");
+  await page.context().close();
+});
+
+test("a broken link (#cut=%E0) still shows the averages", async () => {
+  const page = await open(browser, "desktop", undefined, "#cut=%E0");
+  assert.deepEqual(await page.locator("#groups h2").allTextContents(), CUTS);
   await page.context().close();
 });
 

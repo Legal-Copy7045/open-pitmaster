@@ -38,6 +38,7 @@ TRIM_FROM, TRIM = 10, 0.10
 # so a burst of look-alike uploads (someone trying to steer an average) is mostly left out. The rest are dropped for
 # good: their ids go into held_back.json, and later builds skip them while the Worker still offers them.
 MAX_NEW_PER_GROUP = 5
+HELD_DAYS = 40  # how long a held-back id is remembered: longer than the Worker keeps a cook (30 days after its day)
 # The step of each number field: values within a millionth of a step are written as the step itself (snap), the same
 # as the Worker stores them, so no extra digits are ever published.
 STEPS = {"weight_lb": 0.5, "pit_f": 5, "target_f": 1, "stall_h": 0.1, "total_h": 0.1, "outside_f": 5}
@@ -208,15 +209,16 @@ def main(argv: list[str]) -> int:
                 r = json.loads(line)
                 have[r["id"]] = r
     held_path = data / "held_back.json"
-    held = set(json.loads(held_path.read_text())) if held_path.exists() else set()
-    offered = set()
+    # id -> the night it was first held back. Kept HELD_DAYS (longer than the Worker keeps a cook), so a held cook
+    # can't come back even if one night's snapshot happens to leave it out.
+    held = json.loads(held_path.read_text()) if held_path.exists() else {}
+    tonight = time.strftime("%Y-%m-%d", time.gmtime())
     added = dropped = capped = 0
     per_group: dict[tuple, int] = {}
     for r in incoming.get("records", []):
         if validate(r) is not None:
             dropped += 1
             continue
-        offered.add(r["id"])
         if r["id"] in have:
             continue
         if r["id"] in held:
@@ -225,19 +227,20 @@ def main(argv: list[str]) -> int:
         g = (r["cut"], band(r["weight_lb"], WEIGHT, "lb"), band(r["pit_f"], PIT, "F"))
         if per_group.get(g, 0) >= MAX_NEW_PER_GROUP:
             capped += 1
-            held.add(r["id"])
+            held[r["id"]] = tonight
             continue
         per_group[g] = per_group.get(g, 0) + 1
         have[r["id"]] = clean(r)
         added += 1
-    held &= offered  # once the Worker no longer offers a cook (after 30 days), its id needn't be kept
+    oldest = time.strftime("%Y-%m-%d", time.gmtime(time.time() - HELD_DAYS * 86400))
+    held = {i: d for i, d in held.items() if d >= oldest}
     removed = 0
     for i in incoming.get("deleted", []):
         if have.pop(i, None) is not None:
             removed += 1
     records = [clean(have[k]) for k in sorted(have)]
     data.mkdir(parents=True, exist_ok=True)
-    held_path.write_text(json.dumps(sorted(held), indent=0) + "\n")
+    held_path.write_text(json.dumps(dict(sorted(held.items())), indent=0) + "\n")
     path.write_text("".join(json.dumps(r, separators=(",", ":"), ensure_ascii=False) + "\n" for r in records))
     with open(data / "cooks.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
