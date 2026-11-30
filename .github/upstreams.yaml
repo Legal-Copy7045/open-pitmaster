@@ -3,3 +3,4 @@
 - {name: wrangler, current: "4.169.0", source: "npm:wrangler", where: "README.md (deploy: npx wrangler@<current> deploy)"}
 - {name: Workers compatibility date, current: "2026-11-01", source: "manual", where: "worker/wrangler.toml (compatibility_date): move it forward with a release after reading Cloudflare's compatibility flags"}
 - {name: Playwright (page check), current: "1.63.0", source: "npm:playwright", where: ".github/workflows/ci.yml (page job)"}
+- {name: pytest (CI), current: "9.1.1", source: "pypi:pytest", where: ".github/workflows/ci.yml (quick job)"}

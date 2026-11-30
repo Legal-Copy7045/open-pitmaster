@@ -73,3 +73,57 @@ def test_extremes_are_trimmed_in_big_groups():
     # Small groups use every cook.
     assert cb.trimmed([3, 1, 2]) == [1, 2, 3]
     assert cb.trimmed(list(range(10))) == list(range(1, 9))
+
+
+def test_held_back_cooks_stay_out(tmp_path):
+    """A burst over the per-group limit is dropped for good, not added a few more each night."""
+    data, src = tmp_path / "data", tmp_path / "released.json"
+    src.write_text(json.dumps({"records": [_rec(i, total_h=4.0, stall_h=1.0) for i in range(20)], "deleted": []}))
+    for _ in range(4):
+        assert cb.main(["x", str(data), "--released", str(src)]) == 0
+    assert len((data / "cooks.jsonl").read_text().splitlines()) == cb.MAX_NEW_PER_GROUP
+    assert len(json.loads((data / "held_back.json").read_text())) == 20 - cb.MAX_NEW_PER_GROUP
+    # A night whose snapshot leaves them out doesn't free them: they stay out when offered again.
+    burst = src.read_text()
+    src.write_text(json.dumps({"records": [], "deleted": []}))
+    cb.main(["x", str(data), "--released", str(src)])
+    src.write_text(burst)
+    cb.main(["x", str(data), "--released", str(src)])
+    assert len((data / "cooks.jsonl").read_text().splitlines()) == cb.MAX_NEW_PER_GROUP
+    # Ids are forgotten only after HELD_DAYS, when the Worker no longer has the cooks.
+    held = json.loads((data / "held_back.json").read_text())
+    (data / "held_back.json").write_text(json.dumps({i: "2000-01-01" for i in held}))
+    src.write_text(json.dumps({"records": [], "deleted": []}))
+    cb.main(["x", str(data), "--released", str(src)])
+    assert json.loads((data / "held_back.json").read_text()) == {}
+
+
+def test_each_cook_counts_once_per_group():
+    """A cook with no weather (or no weight and pit) recorded must not count twice in the same group."""
+    rs = [_rec(i, outside_f=None) for i in range(3)]
+    assert cb.aggregate(rs)["groups"] == []  # 3 real cooks: under MIN_N
+    rs = [_rec(i, weight_lb=None, pit_f=None, outside_f=None) for i in range(5)]
+    groups = cb.aggregate(rs)["groups"]
+    assert [g["n"] for g in groups] == [5]
+
+
+def test_each_figure_needs_min_n_cooks():
+    """A group of 5+ doesn't publish a figure only one or two of its cooks gave."""
+    rs = [_rec(i, stall_h=None, rating=None, wrapped=None, tags=[]) for i in range(4)] + [_rec(9, stall_h=4.2, rating=2, wrapped=False, tags=["dry"])]
+    g = next(g for g in cb.aggregate(rs)["groups"] if g["weight"] == "any weight")
+    assert g["n"] == 5 and g["total_h"] is not None
+    assert g["stall_h"] is None and g["rating"] is None and g["wrapped_pct"] is None and g["tags"] == {}
+
+
+def test_numbers_are_published_on_their_steps(tmp_path):
+    """Floating-point noise is rounded to the step; nothing like 8.5000004 is ever published."""
+    data, src = tmp_path / "data", tmp_path / "released.json"
+    sneaky = _rec(1, weight_lb=8.5000004, stall_h=3.1000004, pit_f=250.0000009, outside_f=35.0000009)
+    src.write_text(json.dumps({"records": [sneaky], "deleted": []}))
+    cb.main(["x", str(data), "--released", str(src)])
+    out = json.loads((data / "cooks.jsonl").read_text())
+    assert (out["weight_lb"], out["stall_h"], out["pit_f"], out["outside_f"]) == (8.5, 3.1, 250, 35)
+    assert '"pit_f":250,' in (data / "cooks.jsonl").read_text()
+    # The format version must really be the integer 1, as the Worker checks.
+    assert cb.validate({**EX["valid"][0], "v": True}) is not None
+    assert cb.validate({**EX["valid"][0], "v": 1.0}) is not None

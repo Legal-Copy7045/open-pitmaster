@@ -11,10 +11,12 @@ import { SITE } from "./site.js";
 //   GET    /v1/released                                 -> {records: [...shuffled], deleted: [ids]}
 //   GET    /                                            -> what this is
 //
-// Storage (KV binding COOKS): c:<id> = "" with metadata {r: record} (kept 30 days: the nightly build copies it into
-// data/ long before); k:<id> = hash of the deletion key (no expiry: the owner can remove the cook from the dataset for
-// as long as it's published); d:<id> = deleted marker (1 year). The daily store count lives in the DailyCap Durable
-// Object (binding CAP); rate limits: RL_UPLOAD for POST, RL for DELETE and the snapshot.
+// Storage (KV binding COOKS): c:<id> = "" with metadata {r: record}, kept until 30 days after the end of the UTC day it
+// arrived (the expiry is rounded to the day, so it doesn't record when the cook came in; the nightly build copies it
+// into data/ long before); k:<id> = hash of the deletion key (no expiry: the owner can remove the cook from the
+// dataset for as long as it's published); d:<id> = deleted marker (no expiry, so a deleted id can never come back);
+// s:released:<YYYY-MM-DD> = that UTC day's snapshot. The daily store counts and the day's deletions live in the
+// DailyCap Durable Object (binding CAP); rate limits: RL_UPLOAD for POST, RL for DELETE and the snapshot.
 
 export const CUTS = ["Pork shoulder", "Brisket", "Ribs", "Beef roast", "Poultry", "Sausage", "Fish", "Auto"];
 export const SEASONS = ["winter", "spring", "summer", "autumn"];
@@ -25,8 +27,16 @@ const DAY = 86400;
 const isNum = v => typeof v === "number" && Number.isFinite(v);
 const onStep = (v, step) => Math.abs(Math.round(v / step) * step - v) < 1e-6;
 const numOrNull = (v, lo, hi, step) => v === null || (isNum(v) && v >= lo && v <= hi && onStep(v, step));
+// The step of each number field. A value within a millionth of a step (floating-point noise) is accepted but stored as
+// the step itself (snap), so no extra digits are ever kept or published.
+export const STEPS = { weight_lb: 0.5, pit_f: 5, target_f: 1, stall_h: 0.1, total_h: 0.1, outside_f: 5 };
+const decimals = step => (String(step).split(".")[1] || "").length;
+export const snap = (v, step) => Number((Math.round(v / step) * step).toFixed(decimals(step))) + 0;  // + 0: no -0
+// Exactly the published fields, numbers snapped to their steps: what is stored and published.
+export const cleanRecord = rec => Object.fromEntries(Object.keys(FIELDS).map(k =>
+  [k, Object.hasOwn(STEPS, k) && rec[k] !== null ? snap(rec[k], STEPS[k]) : rec[k]]));
 
-// Exactly these fields, these ranges, these steps: anything more precise or extra is refused, so nothing identifying
+// Exactly these fields, these ranges, these steps: anything off its step or extra is refused, so nothing identifying
 // can slip through by accident (the integration rounds before sending).
 export const FIELDS = {
   v: v => v === 1,
@@ -70,32 +80,105 @@ async function sha256hex(s) {
 // day, and deletions and the daily snapshot need some too). Real use is a handful a day. The counter holds only the
 // day and a number: nothing about who sent what.
 export const DAILY_CAP = 150;
+// At most this many stores a day from one network (an IPv4 /24 or an IPv6 /48, what one provider customer usually
+// holds), so one sender with many addresses can't use up the whole day's cap and lock everyone else out.
+export const BLOCK_DAILY = 20;
 
 export class DailyCap {
   constructor(ctx) { this.storage = ctx.storage; }
-  // POST /take?day=YYYY-MM-DD&cap=N -> {ok}: counts one store if today is under the cap. A Durable Object handles one
-  // request's storage calls at a time (input gates), so the read and the write can't interleave with another upload.
+  // Today's per-network counts, in storage so they survive the object being unloaded. The network is never stored as
+  // such: each is keyed by an HMAC under a random key made for the day, and the key and the counts are replaced
+  // together when the day changes, so nothing about yesterday's senders is left.
+  // At midnight UTC (an alarm set with every count) the day's key and counts are deleted, whether or not anyone
+  // uploads the next day; any request from a later day deletes them too.
+  async alarm() {
+    const b = await this.storage.get("blocks");
+    if (b && b.day !== new Date().toISOString().slice(0, 10)) await this.storage.delete("blocks");
+  }
+  async dropOldBlocks(day) {
+    const b = await this.storage.get("blocks");
+    if (b && b.day !== day) await this.storage.delete("blocks");
+  }
+  async blockCounts(day) {
+    let b = await this.storage.get("blocks");
+    if (!b || b.day !== day) {
+      const key = [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, "0")).join("");
+      b = { day, key, n: {} };
+    }
+    return b;
+  }
+  async blockId(b, block) {
+    const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(b.key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(block)));
+    return [...sig.slice(0, 12)].map(x => x.toString(16).padStart(2, "0")).join("");
+  }
+  // POST /take?day=YYYY-MM-DD&cap=N&block=<network>&blockcap=M -> {ok, why}: counts one store if today is under both
+  // limits. A Durable Object handles one request's storage calls at a time (input gates), so the read and the write
+  // can't interleave with another upload.
   async fetch(request) {
     const u = new URL(request.url);
+    if (u.pathname === "/deleted") return this.deleted(request, u);
     const day = u.searchParams.get("day") || "", cap = parseInt(u.searchParams.get("cap"), 10) || 0;
+    const block = u.searchParams.get("block") || "x", blockcap = parseInt(u.searchParams.get("blockcap"), 10) || 0;
+    const blocks = await this.blockCounts(day), bid = await this.blockId(blocks, block);
+    const b = blocks.n[bid] || 0;
+    if (b >= blockcap) return Response.json({ ok: false, why: "block" });
     const cur = (await this.storage.get("count")) || { day: "", n: 0 };
     const n = cur.day === day ? cur.n : 0;
-    if (n >= cap) return Response.json({ ok: false });
-    await this.storage.put("count", { day, n: n + 1 });
+    if (n >= cap) return Response.json({ ok: false, why: "day" });
+    blocks.n[bid] = b + 1;
+    await this.storage.put({ count: { day, n: n + 1 }, blocks });
+    await this.storage.setAlarm(Date.parse(day + "T00:00:00Z") + 86400000);  // the next midnight UTC
     return Response.json({ ok: true });
+  }
+  // Cooks deleted today and yesterday (ids only; the deleted list is public anyway). POST ?day&id adds one, GET ?day
+  // lists them. Kept here rather than by rewriting the KV snapshot, because a Durable Object handles one request at
+  // a time: two deletions at once can't overwrite each other. /v1/released leaves these out of the day's snapshot.
+  async deleted(request, u) {
+    const day = u.searchParams.get("day") || "";
+    await this.dropOldBlocks(day);
+    const prev = new Date(Date.parse(day + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
+    const cur = (await this.storage.get("deleted")) || {};
+    const keep = { [day]: cur[day] || [], [prev]: cur[prev] || [] };
+    if (request.method === "POST") {
+      const id = u.searchParams.get("id") || "";
+      if (!/^[0-9a-f]{32}$/.test(id)) return Response.json({ ok: false }, { status: 400 });
+      if (!keep[day].includes(id)) keep[day].push(id);
+      await this.storage.put("deleted", keep);
+      return Response.json({ ok: true });
+    }
+    return Response.json({ ids: [...new Set([...keep[prev], ...keep[day]])] });
   }
 }
 
-async function underDailyCap(env) {
-  // Fails closed: no counter configured, or it can't be reached -> no store.
-  if (!env.CAP) return false;
+// The day's deletions from the DailyCap object: POST adds id, GET returns the ids. null when it can't be reached.
+async function dayDeletions(env, now, id) {
+  if (!env.CAP) return null;
+  try {
+    const stub = env.CAP.get(env.CAP.idFromName("global"));
+    const q = new URLSearchParams({ day: today(now), ...(id ? { id } : {}) });
+    const r = await stub.fetch(`https://cap.invalid/deleted?${q}`, { method: id ? "POST" : "GET" });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+// "ok", "block" (this network's allowance is used up) or "day" (the service's; also when the counter can't be reached:
+// it fails closed).
+async function takeDaily(env, block) {
+  if (!env.CAP) return "day";
   try {
     const stub = env.CAP.get(env.CAP.idFromName("global"));
     const day = new Date().toISOString().slice(0, 10);
-    const r = await stub.fetch(`https://cap.invalid/take?day=${day}&cap=${DAILY_CAP}`, { method: "POST" });
-    return r.ok && (await r.json()).ok === true;
+    const q = new URLSearchParams({ day, cap: DAILY_CAP, block, blockcap: BLOCK_DAILY });
+    const r = await stub.fetch(`https://cap.invalid/take?${q}`, { method: "POST" });
+    if (!r.ok) return "day";
+    const j = await r.json();
+    return j.ok === true ? "ok" : (j.why === "block" ? "block" : "day");
   } catch {
-    return false;
+    return "day";
   }
 }
 
@@ -113,6 +196,14 @@ export function clientKey(ip) {
   if (t.length && t[t.length - 1].includes(".")) t.splice(t.length - 1, 1, "0", "0");  // embedded IPv4 tail
   const full = tail === null ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
   return full.slice(0, 4).map(x => (parseInt(x, 16) || 0).toString(16)).join(":") + "::/64";
+}
+
+// The network an address belongs to, for the daily per-network allowance: IPv4 by its /24, IPv6 by its /48.
+export function blockKey(ip) {
+  const k = clientKey(ip);
+  if (k === "x") return "x";
+  if (k.endsWith("::/64")) return k.split(":").slice(0, 3).join(":") + "::/48";
+  return k.split(".").slice(0, 3).join(".") + ".0/24";
 }
 
 // The public page's one inline script, allowed by its hash (no 'unsafe-inline' for scripts).
@@ -161,6 +252,11 @@ async function readLimited(request, max) {
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+
+// The end of the current UTC day (seconds), and the day's date: expiries and snapshots are counted in whole days, so
+// nothing stored records a time of day.
+const dayEnd = now => (Math.floor(now / DAY) + 1) * DAY;
+const today = now => new Date(now * 1000).toISOString().slice(0, 10);
 
 async function listAll(kv, prefix) {
   const out = [];
@@ -214,9 +310,11 @@ export default {
         if (await env.COOKS.get("k:" + rec.id) !== null || await env.COOKS.get("d:" + rec.id) !== null)
           return json({ error: "already received" }, 409);
         if (await limited(env.RL_UPLOAD, who)) return json({ error: "too many uploads, try later" }, 429);
-        if (!(await underDailyCap(env))) return json({ error: "too many uploads today, try tomorrow" }, 503);
-        const clean = Object.fromEntries(Object.keys(FIELDS).map(k => [k, rec[k]]));  // exactly the published fields
-        await env.COOKS.put("c:" + rec.id, "", { metadata: { r: clean }, expiration: now + 30 * DAY });
+        const taken = await takeDaily(env, blockKey(request.headers.get("cf-connecting-ip")));
+        if (taken === "block") return json({ error: "too many uploads from your network today, try tomorrow" }, 429);
+        if (taken !== "ok") return json({ error: "too many uploads today, try tomorrow" }, 503);
+        // Exactly the published fields, numbers snapped to their steps; kept until 30 days after the end of today.
+        await env.COOKS.put("c:" + rec.id, "", { metadata: { r: cleanRecord(rec) }, expiration: dayEnd(now) + 30 * DAY });
         // The key's hash is kept for as long as the cook can be in the dataset (no expiry), so its owner can always
         // remove it; it goes when the cook is deleted.
         await env.COOKS.put("k:" + rec.id, kh);
@@ -229,29 +327,48 @@ export default {
         const id = del[1], key = request.headers.get("x-delete-key") || "";
         const stored = await env.COOKS.get("k:" + id);
         if (stored === null) {
-          // Already deleted (the deleted list is public anyway): done. Otherwise it was never stored.
-          if (await env.COOKS.get("d:" + id) !== null) return json({ ok: true, deleted: id, already: true });
+          // Already deleted (the deleted list is public anyway): make sure today's snapshot leaves it out (a retry
+          // after a failure below), then done. Otherwise it was never stored.
+          if (await env.COOKS.get("d:" + id) !== null) {
+            if (!(await dayDeletions(env, now, id))) return json({ error: "try again" }, 503);
+            return json({ ok: true, deleted: id, already: true });
+          }
           return json({ error: "not found" }, 404);
         }
         if (stored !== await sha256hex(key)) return json({ error: "wrong key" }, 403);
         await env.COOKS.delete("c:" + id);
         await env.COOKS.delete("k:" + id);
-        await env.COOKS.put("d:" + id, "", { expirationTtl: 365 * DAY });
+        await env.COOKS.put("d:" + id, "");  // no expiry: the id can never be uploaded again
+        // Leave the cook out of today's snapshot too, so it isn't served (or built into data/) after its deletion. If
+        // that can't be recorded, say so: the client retries, and the retry takes the "already deleted" path above.
+        if (!(await dayDeletions(env, now, id))) return json({ error: "deleted; try again to finish" }, 503);
         return json({ ok: true, deleted: id });
       }
 
-      // A once-a-day snapshot, not a live list: polling it can't tell when a cook arrived (only the day, as the
-      // privacy policy says), and the store is listed at most once a day however often it's asked.
+      // One snapshot per UTC day, not a live list: polling it can't tell when a cook arrived (only the day, as the
+      // privacy policy says), and the store is listed at most once a day however often it's asked. If the snapshot
+      // can't be saved, nothing is served (a live list must never go out).
       if (url.pathname === "/v1/released" && request.method === "GET") {
-        const snap = await env.COOKS.get("s:released");
-        if (snap !== null) return new Response(snap, { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" } });
+        const sk = "s:released:" + today(now);
+        // Today's and yesterday's deletions, left out of whatever is served (fails closed: nothing is served without them).
+        const del = await dayDeletions(env, now);
+        if (!del) return json({ error: "try later" }, 503);
+        const gone = new Set(del.ids);
+        const serve = s => {
+          const o = JSON.parse(s);
+          o.records = o.records.filter(r => !gone.has(r.id));
+          o.deleted = [...new Set([...o.deleted, ...gone])];
+          return new Response(JSON.stringify(o), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+        };
+        const snap = await env.COOKS.get(sk);
+        if (snap !== null) return serve(snap);
         if (await limited(env.RL, "rel:" + clientKey(request.headers.get("cf-connecting-ip")))) return json({ error: "too many requests, try later" }, 429);
         const cooks = await listAll(env.COOKS, "c:");
         const records = shuffle(cooks.filter(k => k.metadata && k.metadata.r).map(k => k.metadata.r));
         const deleted = (await listAll(env.COOKS, "d:")).map(k => k.name.slice(2));
         const body = JSON.stringify({ records, deleted });
-        try { await env.COOKS.put("s:released", body, { expirationTtl: DAY }); } catch { /* still served; listed again next time */ }
-        return new Response(body, { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" } });
+        try { await env.COOKS.put(sk, body, { expiration: dayEnd(now) + DAY }); } catch { return json({ error: "try later" }, 503); }
+        return serve(body);
       }
 
       return json({ error: "not found" }, 404);

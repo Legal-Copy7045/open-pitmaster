@@ -1,6 +1,7 @@
 # Record format (version 1)
 
-One JSON object per cook, **exactly** these fields (any other field, or a value off its range or step, is refused):
+One JSON object per cook, **exactly** these fields (any other field, or a value off its range or step, is refused;
+a value within a millionth of a step, floating-point noise, is stored and published as the step itself):
 
 | Field | Type | Allowed |
 |---|---|---|

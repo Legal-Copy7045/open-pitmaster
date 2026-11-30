@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import worker, { validate, clientKey, DailyCap, DAILY_CAP } from "../src/index.js";
+import worker, { validate, clientKey, blockKey, snap, DailyCap, DAILY_CAP, BLOCK_DAILY } from "../src/index.js";
 
 const EX = JSON.parse(readFileSync(new URL("../../format/examples.json", import.meta.url)));
 
@@ -28,7 +28,8 @@ const RL = { limit: async () => ({ success: true }) };
 function fakeCap() {
   const store = new Map();
   const tick = () => new Promise(r => setTimeout(r, 0));  // storage calls really are asynchronous
-  const obj = new DailyCap({ storage: { async get(k) { await tick(); return store.get(k); }, async put(k, v) { await tick(); store.set(k, structuredClone(v)); } } });
+  const obj = new DailyCap({ storage: { async get(k) { await tick(); return store.get(k); }, async put(k, v) { await tick(); if (typeof k === "object") for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); },
+    async delete(k) { await tick(); store.delete(k); }, async setAlarm(ms) { store.alarm = ms; } } });
   let gate = Promise.resolve();
   return {
     store,
@@ -71,7 +72,7 @@ test("upload, released, deleted", async () => {
   // Deletion needs the key.
   assert.equal((await worker.fetch(req("DELETE", "/v1/cooks/" + rec.id, undefined, { "x-delete-key": "wrong" }), env)).status, 403);
   assert.equal((await worker.fetch(req("DELETE", "/v1/cooks/" + rec.id, undefined, { "x-delete-key": key }), env)).status, 200);
-  env.COOKS.m.delete("s:released");  // the next day's snapshot
+  // Taken out of today's snapshot at once, and listed as deleted.
   rel = await (await worker.fetch(req("GET", "/v1/released"), env)).json();
   assert.deepEqual(rel.records, []);
   assert.deepEqual(rel.deleted, [rec.id]);
@@ -113,11 +114,14 @@ test("refuses bad uploads", async () => {
   assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: EX.valid[0], key_hash: sha("k"), test: true }), envOK({ RL_UPLOAD: no }))).status, 202);
 });
 
+// Each upload from its own network (a separate IPv4 /24), so only the service-wide cap applies.
+const net = i => ({ "cf-connecting-ip": `198.${18 + (i >> 8)}.${i & 255}.7` });
+
 test("the daily cap is one count for the whole service, per UTC day, and fails closed", async () => {
   const env = envOK();
   for (let i = 0; i < DAILY_CAP; i++)
-    assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: rec32(i + 1), key_hash: sha("k" + i) }), env)).status, 201);
-  const r = await worker.fetch(req("POST", "/v1/cooks", { record: rec32(DAILY_CAP + 1), key_hash: sha("k") }), env);
+    assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: rec32(i + 1), key_hash: sha("k" + i) }, net(i)), env)).status, 201);
+  const r = await worker.fetch(req("POST", "/v1/cooks", { record: rec32(DAILY_CAP + 1), key_hash: sha("k") }, net(400)), env);
   assert.equal(r.status, 503);
   assert.equal(env.COOKS.m.has("c:" + rec32(DAILY_CAP + 1).id), false);
   // A duplicate doesn't use up the allowance (409 before counting).
@@ -126,7 +130,7 @@ test("the daily cap is one count for the whole service, per UTC day, and fails c
   const [entry] = env.CAP.store.values();
   assert.equal(entry.n, DAILY_CAP);
   env.CAP.store.set("count", { day: "2000-01-01", n: DAILY_CAP });
-  assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: rec32(DAILY_CAP + 1), key_hash: sha("k") }), env)).status, 201);
+  assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: rec32(DAILY_CAP + 1), key_hash: sha("k") }, net(401)), env)).status, 201);
   assert.equal(env.CAP.store.get("count").n, 1);
 });
 
@@ -180,4 +184,128 @@ test("an oversized body is refused before it's read in full", async () => {
     headers: { "content-type": "application/json" } }), env);
   assert.equal(r.status, 413);
   assert.ok(sent < 10, `read ${sent} KB before refusing`);
+});
+
+test("the daily cap: one network can't use it all up and lock everyone else out", async () => {
+  assert.equal(blockKey("203.0.113.7"), "203.0.113.0/24");
+  assert.equal(blockKey("2001:db8:1:2::1"), "2001:db8:1::/48");
+  assert.equal(blockKey(""), "x");
+  const env = envOK();
+  // Many /64s inside one IPv6 /48 (a rented server's usual allowance): only BLOCK_DAILY are stored.
+  let stored = 0, last;
+  for (let i = 0; i < BLOCK_DAILY + 5; i++) {
+    last = await worker.fetch(req("POST", "/v1/cooks", { record: rec32(1000 + i), key_hash: sha("b" + i) },
+      { "cf-connecting-ip": `2001:db8:0:${i.toString(16)}::1` }), env);
+    if (last.status === 201) stored++;
+  }
+  assert.equal(stored, BLOCK_DAILY);
+  assert.equal(last.status, 429);
+  // Someone on another network still gets through.
+  assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: rec32(2000), key_hash: sha("o") },
+    { "cf-connecting-ip": "198.51.100.7" }), env)).status, 201);
+  // Stored per network under a keyed hash for the day: never the address or the network itself.
+  const blocks = env.CAP.store.get("blocks");
+  assert.deepEqual(Object.keys(blocks).sort(), ["day", "key", "n"]);
+  for (const k of Object.keys(blocks.n)) assert.match(k, /^[0-9a-f]{24}$/);
+});
+
+test("the per-network count survives the counter being unloaded, and is wiped with the day", async () => {
+  const store = new Map();
+  const storage = { async get(k) { return store.get(k); }, async put(k, v) {
+    if (typeof k === "object") for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); },
+    async delete(k) { store.delete(k); }, async setAlarm(ms) { store.alarm = ms; } };
+  const take = (obj, day, block) => obj.fetch(new Request(`https://cap.invalid/take?day=${day}&cap=150&block=${block}&blockcap=${BLOCK_DAILY}`, { method: "POST" })).then(r => r.json());
+  let obj = new DailyCap({ storage });
+  for (let i = 0; i < BLOCK_DAILY; i++) assert.equal((await take(obj, "2026-11-30", "203.0.113.0/24")).ok, true);
+  obj = new DailyCap({ storage });  // unloaded and started again
+  assert.deepEqual(await take(obj, "2026-11-30", "203.0.113.0/24"), { ok: false, why: "block" });
+  assert.equal((await take(obj, "2026-11-30", "198.51.100.0/24")).ok, true);
+  const day1 = store.get("blocks");
+  // The next day: a new key and no counts from before.
+  assert.equal((await take(obj, "2026-12-01", "203.0.113.0/24")).ok, true);
+  const day2 = store.get("blocks");
+  assert.notEqual(day2.key, day1.key);
+  assert.equal(Object.keys(day2.n).length, 1);
+  // Midnight comes with no upload after it: the alarm (set for the next midnight UTC) deletes key and counts.
+  assert.equal(store.alarm, Date.parse("2026-12-02T00:00:00Z"));
+  await obj.alarm();  // "now" is later than 2026-12-01
+  assert.equal(store.has("blocks"), false);
+  // A deletion request on a later day also clears a day's counts left behind.
+  assert.equal((await take(obj, "2026-11-30", "203.0.113.0/24")).ok, true);
+  await obj.fetch(new Request("https://cap.invalid/deleted?day=2026-12-03", { method: "GET" }));
+  assert.equal(store.has("blocks"), false);
+});
+
+test("numbers are stored exactly on their steps: no hidden extra digits", async () => {
+  assert.equal(snap(8.5000004, 0.5), 8.5);
+  assert.equal(snap(3.1000000000000005, 0.1), 3.1);
+  assert.equal(snap(250.0000009, 5), 250);
+  assert.equal(snap(-0.0000001, 5), 0);
+  assert.equal(Object.is(snap(-0.0000001, 5), -0), false);
+  const env = envOK();
+  const sneaky = { ...EX.valid[0], weight_lb: 8.5000004, stall_h: 3.1000004, pit_f: 250.0000009, target_f: 203.0000009,
+    total_h: 11.6000007, outside_f: 35.0000009 };
+  assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: sneaky, key_hash: sha("s") }), env)).status, 201);
+  assert.deepEqual(env.COOKS.m.get("c:" + sneaky.id).meta.r, EX.valid[0]);
+  const rel = await (await worker.fetch(req("GET", "/v1/released"), env)).json();
+  assert.equal(JSON.stringify(rel.records[0]), JSON.stringify(EX.valid[0]));
+});
+
+test("nothing stored records the time of day: expiries are whole days, the deleted marker never expires", async () => {
+  const env = envOK();
+  const puts = [];
+  const put = env.COOKS.put;
+  env.COOKS.put = async (k, v, o = {}) => { puts.push([k, o]); return put(k, v, o); };
+  assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: EX.valid[0], key_hash: sha("k") }), env)).status, 201);
+  const [, c] = puts.find(([k]) => k.startsWith("c:"));
+  assert.equal(c.expiration % 86400, 0, "a cook's expiry is a day boundary");
+  assert.equal(c.expirationTtl, undefined);
+  await worker.fetch(req("GET", "/v1/released"), env);
+  const [, s] = puts.find(([k]) => k.startsWith("s:released:"));
+  assert.equal(s.expiration % 86400, 0);
+  assert.equal((await worker.fetch(req("DELETE", "/v1/cooks/" + EX.valid[0].id, undefined, { "x-delete-key": "k" }), env)).status, 200);
+  const [, d] = puts.find(([k]) => k.startsWith("d:"));
+  assert.equal(d.expiration, undefined);
+  assert.equal(d.expirationTtl, undefined);
+});
+
+test("the snapshot: one per UTC day, a deleted cook leaves it at once, and no live list if it can't be saved", async () => {
+  const env = envOK();
+  const a = rec32(1), b = rec32(2);
+  for (const [r, k] of [[a, "ka"], [b, "kb"]])
+    assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: r, key_hash: sha(k) }), env)).status, 201);
+  const first = await (await worker.fetch(req("GET", "/v1/released"), env)).json();
+  assert.equal(first.records.length, 2);
+  const day = new Date().toISOString().slice(0, 10);
+  assert.ok(env.COOKS.m.has("s:released:" + day));
+  // Arrivals after the snapshot don't show until the next day.
+  assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: rec32(3), key_hash: sha("kc") }), env)).status, 201);
+  assert.equal((await (await worker.fetch(req("GET", "/v1/released"), env)).json()).records.length, 2);
+  // A deletion does show at once.
+  assert.equal((await worker.fetch(req("DELETE", "/v1/cooks/" + a.id, undefined, { "x-delete-key": "ka" }), env)).status, 200);
+  const after = await (await worker.fetch(req("GET", "/v1/released"), env)).json();
+  assert.deepEqual(after.records.map(r => r.id), [b.id]);
+  assert.deepEqual(after.deleted, [a.id]);
+  // The snapshot can't be saved: refused, not served live.
+  const env2 = envOK();
+  const put = env2.COOKS.put;
+  env2.COOKS.put = async (k, v, o) => { if (k.startsWith("s:")) throw new Error("quota"); return put(k, v, o); };
+  assert.equal((await worker.fetch(req("GET", "/v1/released"), env2)).status, 503);
+});
+
+test("deletions at the same moment all leave the snapshot (none overwrites another)", async () => {
+  const env = envOK();
+  const recs = [1, 2, 3, 4].map(i => rec32(300 + i));
+  for (const r of recs)
+    assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: r, key_hash: sha("k" + r.id) }), env)).status, 201);
+  assert.equal((await (await worker.fetch(req("GET", "/v1/released"), env)).json()).records.length, 4);
+  const rs = await Promise.all(recs.slice(0, 3).map(r =>
+    worker.fetch(req("DELETE", "/v1/cooks/" + r.id, undefined, { "x-delete-key": "k" + r.id }), env)));
+  assert.deepEqual(rs.map(r => r.status), [200, 200, 200]);
+  const rel = await (await worker.fetch(req("GET", "/v1/released"), env)).json();
+  assert.deepEqual(rel.records.map(r => r.id), [recs[3].id]);
+  assert.deepEqual(rel.deleted.sort(), recs.slice(0, 3).map(r => r.id).sort());
+  // The day's deletion list can't be reached: nothing is served rather than a stale snapshot.
+  const down = envOK({ CAP: { idFromName: () => ({}), get: () => ({ fetch: async () => { throw new Error("down"); } }) } });
+  assert.equal((await worker.fetch(req("GET", "/v1/released"), down)).status, 503);
 });
