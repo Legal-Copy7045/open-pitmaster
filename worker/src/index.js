@@ -85,11 +85,22 @@ export const DAILY_CAP = 150;
 export const BLOCK_DAILY = 20;
 
 export class DailyCap {
-  constructor(ctx) {
-    this.storage = ctx.storage;
-    // Per-network counts for today: in memory only, never written to storage, so no address prefix is ever kept.
-    // (If the object is evicted the counts start again; it stays loaded while uploads keep coming.)
-    this.blocks = { day: "", n: new Map() };
+  constructor(ctx) { this.storage = ctx.storage; }
+  // Today's per-network counts, in storage so they survive the object being unloaded. The network is never stored as
+  // such: each is keyed by an HMAC under a random key made for the day, and the key and the counts are replaced
+  // together when the day changes, so nothing about yesterday's senders is left.
+  async blockCounts(day) {
+    let b = await this.storage.get("blocks");
+    if (!b || b.day !== day) {
+      const key = [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, "0")).join("");
+      b = { day, key, n: {} };
+    }
+    return b;
+  }
+  async blockId(b, block) {
+    const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(b.key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(block)));
+    return [...sig.slice(0, 12)].map(x => x.toString(16).padStart(2, "0")).join("");
   }
   // POST /take?day=YYYY-MM-DD&cap=N&block=<network>&blockcap=M -> {ok, why}: counts one store if today is under both
   // limits. A Durable Object handles one request's storage calls at a time (input gates), so the read and the write
@@ -99,14 +110,14 @@ export class DailyCap {
     if (u.pathname === "/deleted") return this.deleted(request, u);
     const day = u.searchParams.get("day") || "", cap = parseInt(u.searchParams.get("cap"), 10) || 0;
     const block = u.searchParams.get("block") || "x", blockcap = parseInt(u.searchParams.get("blockcap"), 10) || 0;
-    if (this.blocks.day !== day) this.blocks = { day, n: new Map() };
-    const b = this.blocks.n.get(block) || 0;
+    const blocks = await this.blockCounts(day), bid = await this.blockId(blocks, block);
+    const b = blocks.n[bid] || 0;
     if (b >= blockcap) return Response.json({ ok: false, why: "block" });
     const cur = (await this.storage.get("count")) || { day: "", n: 0 };
     const n = cur.day === day ? cur.n : 0;
     if (n >= cap) return Response.json({ ok: false, why: "day" });
-    await this.storage.put("count", { day, n: n + 1 });
-    this.blocks.n.set(block, b + 1);
+    blocks.n[bid] = b + 1;
+    await this.storage.put({ count: { day, n: n + 1 }, blocks });
     return Response.json({ ok: true });
   }
   // Cooks deleted today and yesterday (ids only; the deleted list is public anyway). POST ?day&id adds one, GET ?day

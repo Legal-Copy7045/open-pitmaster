@@ -12,7 +12,7 @@
   where: [PRIVACY.md]
   code: ["worker/src/index.js", "build/build.py"]
 - id: CLM-004
-  claim: Nothing about the sender is stored or logged (no IP address, no time received - expiries are rounded to whole days; request logging off; rate limits are counted at the edge, never stored; the per-network daily count is kept in memory only).
+  claim: Nothing about the sender is stored or logged (no IP address, no time received - expiries are rounded to whole days; request logging off; rate limits are counted at the edge, never stored; the per-network daily count is filed under a keyed hash with a random key for the day, and key and counts are replaced at midnight UTC).
   where: [README.md, PRIVACY.md]
   code: ["worker/src/index.js", "worker/wrangler.toml"]
 - id: CLM-005
@@ -32,6 +32,6 @@
   where: [README.md]
   code: ["worker/src/site.js", "worker/src/index.js"]
 - id: CLM-009
-  claim: No single sender can lock others out - one network (IPv4 /24 or IPv6 /48) can store at most 20 cooks a day, under the service's daily cap of 150.
+  claim: No single sender can lock others out - one network (IPv4 /24 or IPv6 /48) can store at most 20 cooks a day, under the service's daily cap of 150, and the count survives the counter being unloaded.
   where: [README.md, PRIVACY.md]
   code: ["worker/src/index.js"]

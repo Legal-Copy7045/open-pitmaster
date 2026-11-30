@@ -28,7 +28,7 @@ const RL = { limit: async () => ({ success: true }) };
 function fakeCap() {
   const store = new Map();
   const tick = () => new Promise(r => setTimeout(r, 0));  // storage calls really are asynchronous
-  const obj = new DailyCap({ storage: { async get(k) { await tick(); return store.get(k); }, async put(k, v) { await tick(); store.set(k, structuredClone(v)); } } });
+  const obj = new DailyCap({ storage: { async get(k) { await tick(); return store.get(k); }, async put(k, v) { await tick(); if (typeof k === "object") for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); } } });
   let gate = Promise.resolve();
   return {
     store,
@@ -202,9 +202,28 @@ test("the daily cap: one network can't use it all up and lock everyone else out"
   // Someone on another network still gets through.
   assert.equal((await worker.fetch(req("POST", "/v1/cooks", { record: rec32(2000), key_hash: sha("o") },
     { "cf-connecting-ip": "198.51.100.7" }), env)).status, 201);
-  // The per-network counts are never written to storage: only the day and one number are.
-  assert.deepEqual([...env.CAP.store.keys()], ["count"]);
-  assert.deepEqual(Object.keys(env.CAP.store.get("count")).sort(), ["day", "n"]);
+  // Stored per network under a keyed hash for the day: never the address or the network itself.
+  const blocks = env.CAP.store.get("blocks");
+  assert.deepEqual(Object.keys(blocks).sort(), ["day", "key", "n"]);
+  for (const k of Object.keys(blocks.n)) assert.match(k, /^[0-9a-f]{24}$/);
+});
+
+test("the per-network count survives the counter being unloaded, and is wiped with the day", async () => {
+  const store = new Map();
+  const storage = { async get(k) { return store.get(k); }, async put(k, v) {
+    if (typeof k === "object") for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); } };
+  const take = (obj, day, block) => obj.fetch(new Request(`https://cap.invalid/take?day=${day}&cap=150&block=${block}&blockcap=${BLOCK_DAILY}`, { method: "POST" })).then(r => r.json());
+  let obj = new DailyCap({ storage });
+  for (let i = 0; i < BLOCK_DAILY; i++) assert.equal((await take(obj, "2026-11-30", "203.0.113.0/24")).ok, true);
+  obj = new DailyCap({ storage });  // unloaded and started again
+  assert.deepEqual(await take(obj, "2026-11-30", "203.0.113.0/24"), { ok: false, why: "block" });
+  assert.equal((await take(obj, "2026-11-30", "198.51.100.0/24")).ok, true);
+  const day1 = store.get("blocks");
+  // The next day: a new key and no counts from before.
+  assert.equal((await take(obj, "2026-12-01", "203.0.113.0/24")).ok, true);
+  const day2 = store.get("blocks");
+  assert.notEqual(day2.key, day1.key);
+  assert.equal(Object.keys(day2.n).length, 1);
 });
 
 test("numbers are stored exactly on their steps: no hidden extra digits", async () => {

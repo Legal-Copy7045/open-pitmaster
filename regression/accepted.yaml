@@ -3,3 +3,7 @@
   id: B310
   where: build/build.py (urlopen of <worker>/v1/released)
   reason: "The URL is the fixed https Worker address passed by nightly.yml (the code's own comment: noqa S310 - fixed https URL). Recorded as the project's existing decision; confirm at the next regression."
+- tool: review
+  id: SEC-003 (full check 2026-11-30)
+  where: worker/src/index.js and build/build.py (the release field)
+  reason: "The release field accepts any MAJOR.MINOR.PATCH number (up to about 10 digits), which a modified client could misuse. Narrowing it changes the format the smoker controller sends, so it waits for the next controller release; the owner left the choice to Claude, who chose to track it rather than break current clients."

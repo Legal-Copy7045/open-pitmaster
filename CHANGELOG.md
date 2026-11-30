@@ -9,8 +9,8 @@ Fixes from the full check of 1.0.2 (regression and walkthrough, 2026-11-30).
 
 ### Security
 - One network (an IPv4 /24 or IPv6 /48) can store at most 20 cooks a day, so a single sender can no longer use up
-  the service's daily cap of 150 and lock everyone else out. The per-network count is kept in memory only, never
-  stored.
+  the service's daily cap of 150 and lock everyone else out. The count is kept for the day under a keyed hash with a
+  random key for that day (never the network itself); key and counts are replaced at midnight UTC. PRIVACY.md says so.
 - Numbers are stored and published exactly on their steps: a value a hair off a step (which could carry hidden
   digits) is snapped to the step, in the Worker and in the nightly build.
 - Nothing stored records the time a cook arrived: a cook's storage expiry is rounded to the end of its UTC day.

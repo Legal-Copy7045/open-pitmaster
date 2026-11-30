@@ -37,7 +37,8 @@ https://api.open-pitmaster.workers.dev/ in a browser shows the shared averages b
 
 It refuses any record that isn't the format (numbers are stored exactly on their steps), and stores nothing about the
 sender (no IP address, no time received: expiries are whole days, request logging off). One network (IPv4 /24 or
-IPv6 /48) can store at most 20 cooks a day and the whole service 150, so no single sender can lock others out.
+IPv6 /48) can store at most 20 cooks a day and the whole service 150, so no single sender can lock others out (the
+per-network counts are kept for the day under a keyed hash, never the network itself: PRIVACY.md).
 
 ## Running it
 
