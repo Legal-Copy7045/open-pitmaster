@@ -2,7 +2,7 @@
 - key: deployed worker matches the release
   area: deploy
   steps:
-    - "After `cd worker && npx wrangler deploy` from the release tag, Cloudflare shows that deployment"
+    - "After the release, the CI run's deploy job passed and Cloudflare shows that deployment (Workers & Pages -> api -> Deployments)"
     - "The Worker's observability (logs) is off"
 - key: share and remove a cook end to end
   area: sharing

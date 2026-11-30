@@ -47,13 +47,21 @@ per-network counts are kept for the day under a keyed hash, never the network it
 
 ## Releases and deployment
 
-`VERSION` and [`CHANGELOG.md`](CHANGELOG.md) change with every merge to `main`; a merged version bump is the release
-(CI tags `v<VERSION>` and publishes the GitHub Release). The Worker is deployed by hand, only from a release tag:
+`VERSION` and [`CHANGELOG.md`](CHANGELOG.md) change with every merge to `main`; a merged version bump is the release.
+CI tags `v<VERSION>`, publishes the GitHub Release, then deploys the Worker to Cloudflare from that tag (the `deploy`
+job; only a tagged version is ever deployed). To deploy the current release again: Actions → CI → Run workflow on
+`main` with **deploy** ticked.
 
-```bash
-git fetch --tags && git checkout v$(cat VERSION)     # the release, never an unreleased commit
-cd worker && npx wrangler deploy                     # wrangler version: .github/upstreams.yaml
-```
+The deploy job uses the GitHub environment **`deploy`** (Settings → Environments; deployment branches: `main` only):
 
-First time: create a KV namespace and put its id in `worker/wrangler.toml`. Keep `[observability] enabled = false`.
+| Kind | Name | Value |
+|---|---|---|
+| Secret | `CLOUDFLARE_API_TOKEN` | A Cloudflare API token from the "Edit Cloudflare Workers" template, limited to this account |
+| Secret | `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account id (dashboard → Workers & Pages, right-hand side) |
+| Secret | `COOKS_KV_ID` | The id of the KV namespace bound as `COOKS` (dashboard → Storage → KV) |
+
+The ids stay out of the repository and out of the public logs (as secrets, they're masked): `worker/wrangler.toml`
+keeps the placeholder and the job fills it in. Keep
+`[observability] enabled = false`. By hand (only if CI can't): check out the tag, put the KV id in a local copy of
+`wrangler.toml`, `cd worker && npx wrangler@<version in .github/upstreams.yaml> deploy`.
 The nightly data build (`.github/workflows/nightly.yml`) publishes `data/` every day and needs no release.

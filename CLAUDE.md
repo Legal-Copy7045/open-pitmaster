@@ -14,7 +14,7 @@ format (`format/`), the nightly data build (`build/`, `.github/workflows/nightly
 - Worker: `cd worker && node --test test/*.test.js`. Build: `python3 -m pytest -q build`.
 - Page in a browser: `node --test regression/page/page.test.mjs`.
 - Before marking a PR ready: `python3 regression/run.py check`. Full regression: `/regression`; `/walkthrough`.
-- Deploy (owner, by hand, from the release tag only): see README "Releases and deployment".
+- Deploy: automatic after each release (CI `deploy` job, from the tag, environment `deploy`); README "Releases and deployment".
 
 ## Working rules (project standard 1.1.0, `.github/standard.yaml`)
 - Draft PR first; ready only when `check` passes and VERSION + CHANGELOG.md are bumped; after ready, push only to fix CI.
