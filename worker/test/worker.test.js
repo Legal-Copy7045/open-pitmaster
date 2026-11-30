@@ -28,7 +28,8 @@ const RL = { limit: async () => ({ success: true }) };
 function fakeCap() {
   const store = new Map();
   const tick = () => new Promise(r => setTimeout(r, 0));  // storage calls really are asynchronous
-  const obj = new DailyCap({ storage: { async get(k) { await tick(); return store.get(k); }, async put(k, v) { await tick(); if (typeof k === "object") for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); } } });
+  const obj = new DailyCap({ storage: { async get(k) { await tick(); return store.get(k); }, async put(k, v) { await tick(); if (typeof k === "object") for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); },
+    async delete(k) { await tick(); store.delete(k); }, async setAlarm(ms) { store.alarm = ms; } } });
   let gate = Promise.resolve();
   return {
     store,
@@ -211,7 +212,8 @@ test("the daily cap: one network can't use it all up and lock everyone else out"
 test("the per-network count survives the counter being unloaded, and is wiped with the day", async () => {
   const store = new Map();
   const storage = { async get(k) { return store.get(k); }, async put(k, v) {
-    if (typeof k === "object") for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); } };
+    if (typeof k === "object") for (const [a, b] of Object.entries(k)) store.set(a, structuredClone(b)); else store.set(k, structuredClone(v)); },
+    async delete(k) { store.delete(k); }, async setAlarm(ms) { store.alarm = ms; } };
   const take = (obj, day, block) => obj.fetch(new Request(`https://cap.invalid/take?day=${day}&cap=150&block=${block}&blockcap=${BLOCK_DAILY}`, { method: "POST" })).then(r => r.json());
   let obj = new DailyCap({ storage });
   for (let i = 0; i < BLOCK_DAILY; i++) assert.equal((await take(obj, "2026-11-30", "203.0.113.0/24")).ok, true);
@@ -224,6 +226,14 @@ test("the per-network count survives the counter being unloaded, and is wiped wi
   const day2 = store.get("blocks");
   assert.notEqual(day2.key, day1.key);
   assert.equal(Object.keys(day2.n).length, 1);
+  // Midnight comes with no upload after it: the alarm (set for the next midnight UTC) deletes key and counts.
+  assert.equal(store.alarm, Date.parse("2026-12-02T00:00:00Z"));
+  await obj.alarm();  // "now" is later than 2026-12-01
+  assert.equal(store.has("blocks"), false);
+  // A deletion request on a later day also clears a day's counts left behind.
+  assert.equal((await take(obj, "2026-11-30", "203.0.113.0/24")).ok, true);
+  await obj.fetch(new Request("https://cap.invalid/deleted?day=2026-12-03", { method: "GET" }));
+  assert.equal(store.has("blocks"), false);
 });
 
 test("numbers are stored exactly on their steps: no hidden extra digits", async () => {

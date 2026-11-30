@@ -37,7 +37,7 @@ anything that doesn't match it exactly.
    logged, and not the time it arrived: the record is kept until 30 days after the end of that day. One network (an
    IPv4 /24 or IPv6 /48) can store at most 20 cooks a day. To count that, the service keeps one number per network
    for the current day, filed under a keyed hash of the network made with a random key for that day; the network
-   itself is never stored, and the key and all the counts are replaced at midnight UTC. (While that day lasts,
+   itself is never stored, and the key and all the counts are deleted at midnight UTC (a timer set with each count). (While that day lasts,
    someone with access to the service's storage could work an IPv4 network out from its hash; they could not see
    which cooks it sent.) Cloudflare's network necessarily sees the connection, as any host would.
 3. A nightly job adds the day's cooks to [`data/`](data/) in one shuffled batch and rebuilds the averages. A record

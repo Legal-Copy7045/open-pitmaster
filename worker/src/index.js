@@ -89,6 +89,16 @@ export class DailyCap {
   // Today's per-network counts, in storage so they survive the object being unloaded. The network is never stored as
   // such: each is keyed by an HMAC under a random key made for the day, and the key and the counts are replaced
   // together when the day changes, so nothing about yesterday's senders is left.
+  // At midnight UTC (an alarm set with every count) the day's key and counts are deleted, whether or not anyone
+  // uploads the next day; any request from a later day deletes them too.
+  async alarm() {
+    const b = await this.storage.get("blocks");
+    if (b && b.day !== new Date().toISOString().slice(0, 10)) await this.storage.delete("blocks");
+  }
+  async dropOldBlocks(day) {
+    const b = await this.storage.get("blocks");
+    if (b && b.day !== day) await this.storage.delete("blocks");
+  }
   async blockCounts(day) {
     let b = await this.storage.get("blocks");
     if (!b || b.day !== day) {
@@ -118,6 +128,7 @@ export class DailyCap {
     if (n >= cap) return Response.json({ ok: false, why: "day" });
     blocks.n[bid] = b + 1;
     await this.storage.put({ count: { day, n: n + 1 }, blocks });
+    await this.storage.setAlarm(Date.parse(day + "T00:00:00Z") + 86400000);  // the next midnight UTC
     return Response.json({ ok: true });
   }
   // Cooks deleted today and yesterday (ids only; the deleted list is public anyway). POST ?day&id adds one, GET ?day
@@ -125,6 +136,7 @@ export class DailyCap {
   // a time: two deletions at once can't overwrite each other. /v1/released leaves these out of the day's snapshot.
   async deleted(request, u) {
     const day = u.searchParams.get("day") || "";
+    await this.dropOldBlocks(day);
     const prev = new Date(Date.parse(day + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
     const cur = (await this.storage.get("deleted")) || {};
     const keep = { [day]: cur[day] || [], [prev]: cur[prev] || [] };

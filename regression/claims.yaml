@@ -12,7 +12,7 @@
   where: [PRIVACY.md]
   code: ["worker/src/index.js", "build/build.py"]
 - id: CLM-004
-  claim: Nothing about the sender is stored or logged (no IP address, no time received - expiries are rounded to whole days; request logging off; rate limits are counted at the edge, never stored; the per-network daily count is filed under a keyed hash with a random key for the day, and key and counts are replaced at midnight UTC).
+  claim: Nothing about the sender is stored or logged (no IP address, no time received - expiries are rounded to whole days; request logging off; rate limits are counted at the edge, never stored; the per-network daily count is filed under a keyed hash with a random key for the day, and key and counts are deleted at midnight UTC by a timer).
   where: [README.md, PRIVACY.md]
   code: ["worker/src/index.js", "worker/wrangler.toml"]
 - id: CLM-005
