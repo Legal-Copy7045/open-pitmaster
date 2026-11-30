@@ -57,10 +57,11 @@ The deploy job uses the GitHub environment **`deploy`** (Settings → Environmen
 | Kind | Name | Value |
 |---|---|---|
 | Secret | `CLOUDFLARE_API_TOKEN` | A Cloudflare API token from the "Edit Cloudflare Workers" template, limited to this account |
-| Variable | `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account id (dashboard → Workers & Pages, right-hand side) |
-| Variable | `COOKS_KV_ID` | The id of the KV namespace bound as `COOKS` (dashboard → Storage → KV) |
+| Secret | `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account id (dashboard → Workers & Pages, right-hand side) |
+| Secret | `COOKS_KV_ID` | The id of the KV namespace bound as `COOKS` (dashboard → Storage → KV) |
 
-The KV id stays out of the repository: `worker/wrangler.toml` keeps the placeholder and the job fills it in. Keep
+The ids stay out of the repository and out of the public logs (as secrets, they're masked): `worker/wrangler.toml`
+keeps the placeholder and the job fills it in. Keep
 `[observability] enabled = false`. By hand (only if CI can't): check out the tag, put the KV id in a local copy of
 `wrangler.toml`, `cd worker && npx wrangler@<version in .github/upstreams.yaml> deploy`.
 The nightly data build (`.github/workflows/nightly.yml`) publishes `data/` every day and needs no release.
