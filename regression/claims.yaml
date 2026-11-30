@@ -24,7 +24,7 @@
   where: [README.md, PRIVACY.md]
   code: ["worker/src/index.js", "build/build.py"]
 - id: CLM-007
-  claim: Averages are only published for groups of 5 or more cooks (10+: fastest and slowest 10% left out).
+  claim: "Averages are only published for groups of 5 or more cooks (with 10 or more, the fastest and slowest 10% are left out)."
   where: [PRIVACY.md, README.md]
   code: ["build/build.py"]
 - id: CLM-008
