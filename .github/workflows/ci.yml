@@ -57,7 +57,7 @@ jobs:
       - name: Worker
         run: cd worker && node --test test/*.test.js
       - name: Nightly build
-        run: pip install --quiet pytest && python3 -m pytest -q -p no:cacheprovider build
+        run: pip install --quiet pytest==9.1.1 && python3 -m pytest -q -p no:cacheprovider build
 
   privacy:
     needs: changes

@@ -110,6 +110,18 @@
     "tags": "juicy"
    },
    "bad value for tags"
+  ],
+  [
+   {
+    "v": true
+   },
+   "bad value for v"
+  ],
+  [
+   {
+    "v": 2
+   },
+   "bad value for v"
   ]
  ]
 }

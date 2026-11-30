@@ -2,7 +2,7 @@
 // offline, with data/aggregates.json replaced by a made-up fixture (or an empty or failing one).
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { SITE } from "../../worker/src/site.js";
+import worker from "../../worker/src/index.js";
 
 const require = createRequire(import.meta.url);
 export const { chromium } = require("playwright");  // CI installs it here; a session finds the preinstalled one
@@ -10,23 +10,34 @@ export const FIXTURE = JSON.parse(readFileSync(new URL("./aggregates.fixture.jso
 export const EMPTY = { v: 1, cooks: 0, min_n: 5, updated: "2026-11-20", groups: [] };
 export const VIEWPORTS = { desktop: { width: 1280, height: 900 }, phone: { width: 390, height: 844 } };
 export const ORIGIN = "https://pitmaster.example";
-const AGG = "https://raw.githubusercontent.com/Legal-Copy7045/open-pitmaster/main/data/aggregates.json";
+export const AGG = "https://raw.githubusercontent.com/Legal-Copy7045/open-pitmaster/main/data/aggregates.json";
+
+// The page exactly as the Worker serves it, with its real headers (the Content-Security-Policy included), so a
+// script the policy would block fails here too.
+let page0 = null;
+async function served() {
+  if (!page0) {
+    const r = await worker.fetch(new Request(ORIGIN + "/", { headers: { accept: "text/html" } }), {});
+    page0 = { status: r.status, headers: Object.fromEntries(r.headers), body: await r.text() };
+  }
+  return page0;
+}
 
 // A page showing the site with `data` as the averages (null: the data file can't be loaded). Collects console and
 // page errors in page.errors. Nothing leaves the machine: every other request is refused.
-export async function open(browser, viewport, data = FIXTURE) {
+export async function open(browser, viewport, data = FIXTURE, hash = "") {
   const ctx = await browser.newContext({ viewport: VIEWPORTS[viewport] });
   const page = await ctx.newPage();
   page.errors = [];
   page.on("console", m => { if (m.type() === "error") page.errors.push(m.text()); });
   page.on("pageerror", e => page.errors.push(String(e)));
-  await page.route("**/*", route => {
+  await page.route("**/*", async route => {
     const url = route.request().url();
-    if (url === ORIGIN + "/") return route.fulfill({ contentType: "text/html; charset=utf-8", body: SITE });
+    if (url === ORIGIN + "/") return route.fulfill(await served());
     if (url === AGG && data) return route.fulfill({ contentType: "application/json", body: JSON.stringify(data) });
     return route.abort();
   });
-  await page.goto(ORIGIN + "/");
+  await page.goto(ORIGIN + "/" + hash);
   await page.waitForFunction(() => !document.querySelector("#groups .empty") ||
     !/Loading/.test(document.querySelector("#groups .empty").textContent));
   return page;

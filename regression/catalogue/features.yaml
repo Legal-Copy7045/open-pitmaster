@@ -1,6 +1,8 @@
 # Feature -> the checks that cover it. match: regexes over "<stage>:<check key>".
 - feature: Record format and validation (anonymous, rounded, fixed lists)
-  match: ['^unit:worker:.*validate accepts', '^unit:worker:.*refuses bad uploads', '^unit:build:.*same_rules_as_the_worker']
+  match: ['^unit:worker:.*validate accepts', '^unit:worker:.*refuses bad uploads', '^unit:build:.*same_rules_as_the_worker', '^unit:worker:.*exactly on their steps', '^unit:build:.*published_on_their_steps']
+- feature: No time of arrival kept (day-rounded expiries, daily snapshot, deleted markers)
+  match: ['^unit:worker:.*time of day', '^unit:worker:.*the snapshot']
 - feature: Upload, snapshot and deletion
   match: ['^unit:worker:.*upload, released, deleted', "^unit:worker:.*deletion key"]
   manual: [share and remove a cook end to end]

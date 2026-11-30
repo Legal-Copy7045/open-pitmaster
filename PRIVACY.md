@@ -32,17 +32,27 @@ anything that doesn't match it exactly.
 
 1. The owner shares a cook. The Smoker integration shows the exact record first, and asks for each cook unless
    automatic sharing is on.
-2. The service checks it against the format, then stores the record. Nothing about the sender is
-   stored or logged. Cloudflare's network necessarily sees the connection, as any host would.
+2. The service checks it against the format, then stores the record, with every number on its step (a value a
+   hair off a step is stored as the step itself, so no extra digits are kept). Nothing about the sender is stored or
+   logged, and not the time it arrived: the record is kept until 30 days after the end of that day. One network (an
+   IPv4 /24 or IPv6 /48) can store at most 20 cooks a day; that count is kept in the service's memory only, never
+   stored. Cloudflare's network necessarily sees the connection, as any host would.
 3. A nightly job adds the day's cooks to [`data/`](data/) in one shuffled batch and rebuilds the averages. A record
    carries no time, and the batch only shows that a cook was shared sometime that day. Averages are only published
-   for groups of at least 5 cooks (with 10 or more, the fastest and slowest 10% are left out, so a few odd cooks can't move the average).
+   for groups of at least 5 cooks, and each figure in a group (stall, rating, wrapped, tags) only when at least 5 of
+   its cooks gave it (with 10 or more, the fastest and slowest 10% are left out, so a few odd cooks can't move the
+   average). At most 5 new look-alike cooks join a group each night; the rest of such a burst are left out for good.
 
 ## Removing shared cooks
 
 Each cook is sent with the hash of a random deletion key that stays on the owner's Home Assistant. *Remove my shared
-cooks* sends the keys. The cooks are deleted from the service immediately and from `data/` within two nightly builds (the list the build reads is a daily snapshot).
-Only the holder of the key can delete a cook, and the key isn't linked to a person.
+cooks* sends the keys. The cooks are deleted from the service immediately (also from that day's snapshot) and from
+the current `data/` within two days (the nightly build reads a snapshot taken once a UTC day). A deleted cook can
+never be uploaded again. Only the holder of the key can delete a cook, and the key isn't linked to a person.
+
+What deletion can't undo: `data/` is published in this public repository, so a cook that was already published stays
+in the repository's earlier versions (its history), and in any copies people downloaded before. The data is public
+domain (CC0), so those copies can't be recalled. A cook deleted before its first nightly build is never published.
 
 ## Licence
 

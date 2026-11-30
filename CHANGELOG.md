@@ -3,6 +3,40 @@
 Newest first ([Keep a Changelog](https://keepachangelog.com/)); `VERSION` holds the current version and a merged
 version bump is the release (tag `v<VERSION>` and a GitHub Release).
 
+## [1.1.0] - 2026-11-30
+
+Fixes from the full check of 1.0.2 (regression and walkthrough, 2026-11-30).
+
+### Security
+- One network (an IPv4 /24 or IPv6 /48) can store at most 20 cooks a day, so a single sender can no longer use up
+  the service's daily cap of 150 and lock everyone else out. The per-network count is kept in memory only, never
+  stored.
+- Numbers are stored and published exactly on their steps: a value a hair off a step (which could carry hidden
+  digits) is snapped to the step, in the Worker and in the nightly build.
+- Nothing stored records the time a cook arrived: a cook's storage expiry is rounded to the end of its UTC day.
+- A deleted cook leaves that day's snapshot at once (it could otherwise still be built into `data/`), and its id can
+  never be uploaded again (the deleted marker no longer expires).
+- The snapshot is taken once per UTC day; if it can't be saved, the service refuses rather than serving a live list.
+- The nightly build runs with no credentials in its checkout; the deploy key (or token) is used only for the final
+  push. The job has a 10-minute limit. pytest is pinned in CI.
+
+### Fixed
+- A cook with no outside temperature (or no weight and pit) was counted two or three times in the same group, so a
+  group could be published with fewer than 5 real cooks.
+- Each figure in a group (stall, rating, wrapped, tags) is published only when at least 5 of its cooks gave it.
+- A burst of look-alike cooks over the nightly per-group limit is now left out for good (`data/held_back.json`),
+  instead of being added a few more each night.
+- The nightly build checks the format version as strictly as the Worker (`v` must be the integer 1).
+
+### Changed
+- The averages page: an hours scale under each cut and the middle half of cooks given in hours, a short key to
+  stall, wrapped and the tags above the bars, "All cooks" instead of "any weight, any pit, any weather", ratings
+  with one decimal, bars aligned across cuts, larger detail text, "Updated" as a caption, a "Showing Brisket only"
+  line with a reset, the chosen cut kept in the link, a Try again button when the data doesn't load, a link to the
+  smoker controller in the empty state, and clearer footer links stacked on a phone.
+- PRIVACY.md: deletion removes a cook from the service and the current dataset within two days; copies already
+  published stay in the repository's history. README and the format notes match.
+
 ## [1.0.2] - 2026-11-29
 
 ### Changed
