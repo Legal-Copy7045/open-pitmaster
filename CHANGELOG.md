@@ -3,6 +3,13 @@
 Newest first ([Keep a Changelog](https://keepachangelog.com/)); `VERSION` holds the current version and a merged
 version bump is the release (tag `v<VERSION>` and a GitHub Release).
 
+## [1.1.1] - 2026-11-30
+
+### Changed
+- The Worker is deployed to Cloudflare by CI right after each release, from the release tag (the `deploy` job, using
+  the `deploy` environment that only `main` can use). It can be deployed again from the Actions tab (Run workflow,
+  deploy). No computer of the owner's is needed. README "Releases and deployment" lists what the environment holds.
+
 ## [1.1.0] - 2026-11-30
 
 Fixes from the full check of 1.0.2 (regression and walkthrough, 2026-11-30).
