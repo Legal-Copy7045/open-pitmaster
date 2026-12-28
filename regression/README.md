@@ -1,6 +1,6 @@
 # Regression
 
-The project standard's regression (github.com/Legal-Copy7045/project-standards, STANDARD.md section 3); the global
+The project standard's regression (github.com/suspicious-goose/project-standards, STANDARD.md section 3); the global
 `/regression`, `/walkthrough` and `/full-check` skills drive it from `profile.yaml`.
 
 | Stage | What |
