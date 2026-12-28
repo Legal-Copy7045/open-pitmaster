@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 
 WORKER = "https://api.open-pitmaster.workers.dev"
-DATA = "https://raw.githubusercontent.com/Legal-Copy7045/open-pitmaster/main/data/"
+DATA = "https://raw.githubusercontent.com/suspicious-goose/open-pitmaster/main/data/"
 
 
 def get(url: str) -> tuple[int, dict, bytes]:
